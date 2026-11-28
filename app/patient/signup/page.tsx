@@ -95,7 +95,11 @@ export default function PatientSignUpPage() {
       const data = await res.json();
 
       if (data.success) {
-        router.replace("/patient/profile-setup");
+        if (!data.user?.blood_group || !data.user?.gender || !data.user?.date_of_birth) {
+          router.replace("/patient/profile-setup");
+        } else {
+          router.replace("/patient/dashboard");
+        }
       } else {
         setMessage({ text: data.message || "Invalid OTP.", type: "error" });
       }

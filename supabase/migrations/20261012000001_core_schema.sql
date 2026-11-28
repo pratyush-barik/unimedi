@@ -82,7 +82,7 @@ END $$;
 -- ==============================================================================
 
 CREATE TABLE IF NOT EXISTS public.profiles (
-    id          UUID PRIMARY KEY,
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email       TEXT NOT NULL UNIQUE,
     full_name   TEXT NOT NULL,
     phone       TEXT,

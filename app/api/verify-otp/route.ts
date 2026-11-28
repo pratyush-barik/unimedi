@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { verifyOTP } from "@/lib/otpStore";
 import { cookies } from "next/headers";
 import { supabase } from "@/lib/supabase";
@@ -147,6 +148,7 @@ export async function POST(req: Request) {
           .from("profiles")
           .insert([
             {
+              id: crypto.randomUUID(),
               email: cleanEmail,
               phone: cleanPhone || null,
               full_name: finalName,
@@ -156,11 +158,11 @@ export async function POST(req: Request) {
           .select()
           .single();
 
-        if (createError) {
+        if (createError || !newUser) {
           return Response.json(
             {
               success: false,
-              message: createError.message || "Failed to create patient profile.",
+              message: createError?.message || "Failed to create patient profile.",
             },
             { status: 500 }
           );
@@ -169,9 +171,12 @@ export async function POST(req: Request) {
         user = newUser;
 
         // Create corresponding row in patients table
-        await supabase
+        const { error: patInsertErr } = await supabase
           .from("patients")
           .insert([{ id: user.id }]);
+        if (patInsertErr) {
+          console.error("verify-otp patient row creation error:", patInsertErr);
+        }
       } else {
         // If user provided name or phone during signup, update if empty
         const updates: Record<string, any> = {};
@@ -189,11 +194,18 @@ export async function POST(req: Request) {
         // Ensure patient table row exists
         const { data: patRow } = await supabase
           .from("patients")
-          .select("id")
+          .select("id, date_of_birth, gender, blood_group, address")
           .eq("id", user.id)
           .maybeSingle();
         if (!patRow) {
           await supabase.from("patients").insert([{ id: user.id }]);
+        } else {
+          Object.assign(user, {
+            date_of_birth: patRow.date_of_birth || null,
+            gender: patRow.gender || null,
+            blood_group: patRow.blood_group || null,
+            address: patRow.address || null,
+          });
         }
       }
 

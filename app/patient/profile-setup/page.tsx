@@ -11,7 +11,7 @@ export default function ProfileSetupPage() {
   const [userId, setUserId] = useState("");
   const [fullName, setFullName] = useState("");
   const [dateOfBirth, setDateOfBirth] = useState("");
-  const [gender, setGender] = useState("Male");
+  const [gender, setGender] = useState("male");
   const [bloodGroup, setBloodGroup] = useState("O+");
   const [address, setAddress] = useState("");
 

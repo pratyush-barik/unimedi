@@ -47,16 +47,18 @@ export async function checkOTPRateLimit(email: string): Promise<{
         const waitSeconds = Math.ceil((MIN_SEND_INTERVAL_MS - elapsed) / 1000);
         return { allowed: false, waitSeconds };
       }
+      return { allowed: true };
     }
   } catch (err) {
     console.warn("[otpStore] Failed to query auth_otps for rate limit, checking in-memory fallback:", err);
-    const existing = otpStore.get(normalizedEmail);
-    if (existing) {
-      const elapsed = Date.now() - existing.lastSent;
-      if (elapsed < MIN_SEND_INTERVAL_MS) {
-        const waitSeconds = Math.ceil((MIN_SEND_INTERVAL_MS - elapsed) / 1000);
-        return { allowed: false, waitSeconds };
-      }
+  }
+
+  const existing = otpStore.get(normalizedEmail);
+  if (existing) {
+    const elapsed = Date.now() - existing.lastSent;
+    if (elapsed < MIN_SEND_INTERVAL_MS) {
+      const waitSeconds = Math.ceil((MIN_SEND_INTERVAL_MS - elapsed) / 1000);
+      return { allowed: false, waitSeconds };
     }
   }
 
@@ -64,8 +66,21 @@ export async function checkOTPRateLimit(email: string): Promise<{
 }
 
 /**
+ * Clears any stored OTP / rate-limit entry for an email (e.g. if email dispatch fails).
+ */
+export async function clearOTP(email: string): Promise<void> {
+  const normalizedEmail = email.trim().toLowerCase();
+  otpStore.delete(normalizedEmail);
+  try {
+    await supabaseAdmin.from("auth_otps").delete().eq("email", normalizedEmail);
+  } catch (err) {
+    console.warn("[otpStore] Failed to clear OTP:", err);
+  }
+}
+
+/**
  * Generates and stores a 6-digit OTP for the email.
- * Persists to Postgres table auth_otps and syncs to memory store.
+ * Persists to Postgres table auth_otps (with retry) and syncs to memory store.
  */
 export async function generateOTP(email: string): Promise<string> {
   const normalizedEmail = email.trim().toLowerCase();
@@ -73,7 +88,40 @@ export async function generateOTP(email: string): Promise<string> {
   const now = new Date();
   const expiresAt = new Date(now.getTime() + OTP_VALIDITY_MS);
 
-  // Sync memory cache
+  const row = {
+    email: normalizedEmail,
+    otp_code: otp,
+    attempts: 0,
+    last_sent_at: now.toISOString(),
+    expires_at: expiresAt.toISOString(),
+    created_at: now.toISOString(),
+  };
+
+  let persisted = false;
+  let lastError: any = null;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { error } = await supabaseAdmin
+        .from("auth_otps")
+        .upsert(row, { onConflict: "email" });
+
+      if (!error) {
+        persisted = true;
+        break;
+      }
+      lastError = error;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  if (!persisted) {
+    console.error("[otpStore] Failed to persist OTP to auth_otps after retry:", lastError);
+    throw new Error("Could not store verification code. Please try again.");
+  }
+
+  // Sync memory cache as secondary fallback
   otpStore.set(normalizedEmail, {
     otp,
     expiry: expiresAt.getTime(),
@@ -81,32 +129,12 @@ export async function generateOTP(email: string): Promise<string> {
     lastSent: now.getTime(),
   });
 
-  try {
-    const { error } = await supabaseAdmin.from("auth_otps").upsert(
-      {
-        email: normalizedEmail,
-        otp_code: otp,
-        attempts: 0,
-        last_sent_at: now.toISOString(),
-        expires_at: expiresAt.toISOString(),
-        created_at: now.toISOString(),
-      },
-      { onConflict: "email" }
-    );
-
-    if (error) {
-      console.error("[otpStore] Error persisting OTP to database:", error);
-    }
-  } catch (err) {
-    console.error("[otpStore] Exception during database OTP upsert:", err);
-  }
-
   return otp;
 }
 
 /**
  * Verifies the OTP for an email.
- * Checks database table auth_otps first, falls back to memory store.
+ * Checks database table auth_otps first (with retry), falls back to memory store.
  * Returns { success: boolean, reason?: string }
  */
 export async function verifyOTP(
@@ -117,17 +145,25 @@ export async function verifyOTP(
   const cleanEnteredOtp = enteredOtp.trim();
 
   let dbRecord: any = null;
+  let dbQuerySucceeded = false;
 
-  try {
-    const res = await supabaseAdmin
-      .from("auth_otps")
-      .select("*")
-      .eq("email", normalizedEmail)
-      .maybeSingle();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await supabaseAdmin
+        .from("auth_otps")
+        .select("*")
+        .eq("email", normalizedEmail)
+        .maybeSingle();
 
-    dbRecord = res.data;
-  } catch (err) {
-    console.warn("[otpStore] Database lookup error during verifyOTP:", err);
+      if (!res.error) {
+        dbRecord = res.data;
+        dbQuerySucceeded = true;
+        break;
+      }
+      console.warn(`[otpStore] auth_otps lookup error (attempt ${attempt + 1}):`, res.error);
+    } catch (err) {
+      console.warn(`[otpStore] Database lookup exception (attempt ${attempt + 1}):`, err);
+    }
   }
 
   // 1. Process via Database Record if available
@@ -169,7 +205,13 @@ export async function verifyOTP(
     }
   }
 
-  // 2. Fallback to In-Memory Store (if DB failed or record cached locally)
+  // If DB query succeeded and returned null, check in-memory only as fallback if DB wasn't reached
+  if (dbQuerySucceeded) {
+    otpStore.delete(normalizedEmail);
+    return { success: false, reason: "No OTP requested or OTP has expired." };
+  }
+
+  // 2. Fallback to In-Memory Store (if DB failed both attempts)
   const memRecord = otpStore.get(normalizedEmail);
   if (!memRecord) {
     return { success: false, reason: "No OTP requested or OTP has expired." };

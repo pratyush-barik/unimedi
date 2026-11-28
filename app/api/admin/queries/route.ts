@@ -1,15 +1,11 @@
 import { supabase } from "@/lib/supabase";
+import { logAdminAudit, verifyAdminRequest } from "@/lib/adminAuth";
 
 export const runtime = "nodejs";
 
-function checkAdminAuth(req: Request): boolean {
-  const secret = req.headers.get("x-admin-secret");
-  const expected = process.env.ADMIN_SECRET;
-  return Boolean(expected && secret === expected);
-}
-
 export async function GET(req: Request) {
-  if (!checkAdminAuth(req)) {
+  const auth = await verifyAdminRequest(req);
+  if (!auth.authenticated) {
     return Response.json({ success: false, message: "Unauthorized" }, { status: 401 });
   }
 
@@ -29,7 +25,8 @@ export async function GET(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  if (!checkAdminAuth(req)) {
+  const auth = await verifyAdminRequest(req);
+  if (!auth.authenticated) {
     return Response.json({ success: false, message: "Unauthorized" }, { status: 401 });
   }
 
@@ -51,6 +48,11 @@ export async function PATCH(req: Request) {
       .eq("id", id);
 
     if (error) throw error;
+
+    await logAdminAudit(auth.admin?.profileId, "UPDATE_QUERY", "user_queries", id, {
+      admin_user_id: auth.admin?.userId,
+      status,
+    });
 
     return Response.json({
       success: true,

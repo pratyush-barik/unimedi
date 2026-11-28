@@ -18,6 +18,13 @@ export default function Login() {
       >
         Doctor Login
       </Link>
+
+      <Link
+        href="/unimedi-admin"
+        className="px-6 py-2 bg-slate-800 text-white rounded"
+      >
+        Admin Panel
+      </Link>
     </div>
   );
 }

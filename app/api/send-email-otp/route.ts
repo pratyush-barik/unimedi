@@ -1,4 +1,4 @@
-import { generateOTP, checkOTPRateLimit } from "@/lib/otpStore";
+import { generateOTP, checkOTPRateLimit, clearOTP } from "@/lib/otpStore";
 import { sendOTP } from "@/lib/mailer";
 import { supabase } from "@/lib/supabase";
 
@@ -123,7 +123,12 @@ export async function POST(req: Request) {
 
     // Generate & send OTP
     const otp = await generateOTP(cleanEmail);
-    await sendOTP(cleanEmail, otp);
+    try {
+      await sendOTP(cleanEmail, otp);
+    } catch (mailError) {
+      await clearOTP(cleanEmail);
+      throw mailError;
+    }
 
     return Response.json({
       success: true,

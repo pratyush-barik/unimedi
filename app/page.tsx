@@ -156,6 +156,10 @@ export default function Home() {
             Support Desk
           </Link>
           <span className="text-slate-300">•</span>
+          <Link href="/unimedi-admin" className="hover:text-indigo-600 transition">
+            Admin Console
+          </Link>
+          <span className="text-slate-300">•</span>
           <span className="text-slate-400">College Health Portal</span>
         </div>
       </footer>

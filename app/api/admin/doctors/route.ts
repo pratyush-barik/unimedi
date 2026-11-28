@@ -1,17 +1,12 @@
+import crypto from "crypto";
 import { supabase } from "@/lib/supabase";
+import { logAdminAudit, verifyAdminRequest } from "@/lib/adminAuth";
 
 export const runtime = "nodejs";
 
-const FALLBACK_ADMIN_SECRET = "unimedi_admin_super_secret_key_2026_9b83a21e4f";
-
-function checkAdminAuth(req: Request): boolean {
-  const secret = req.headers.get("x-admin-secret");
-  const expected = process.env.ADMIN_SECRET || FALLBACK_ADMIN_SECRET;
-  return Boolean(secret && secret === expected);
-}
-
 export async function GET(req: Request) {
-  if (!checkAdminAuth(req)) {
+  const auth = await verifyAdminRequest(req);
+  if (!auth.authenticated) {
     return Response.json({ success: false, message: "Unauthorized" }, { status: 401 });
   }
 
@@ -79,7 +74,8 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!checkAdminAuth(req)) {
+  const auth = await verifyAdminRequest(req);
+  if (!auth.authenticated) {
     return Response.json({ success: false, message: "Unauthorized" }, { status: 401 });
   }
 
@@ -109,6 +105,7 @@ export async function POST(req: Request) {
         .from("profiles")
         .insert([
           {
+            id: crypto.randomUUID(),
             email: cleanEmail,
             full_name: cleanName,
             phone: phone?.trim() || null,
@@ -190,6 +187,12 @@ export async function POST(req: Request) {
         .insert([{ user_id: profile.id, role: "doctor" }]);
     }
 
+    await logAdminAudit(auth.admin?.profileId, "CREATE_DOCTOR", "doctors", profile.id, {
+      admin_user_id: auth.admin?.userId,
+      doctor_email: cleanEmail,
+      doctor_name: cleanName,
+    });
+
     return Response.json({
       success: true,
       message: "Doctor profile saved successfully.",
@@ -201,7 +204,8 @@ export async function POST(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  if (!checkAdminAuth(req)) {
+  const auth = await verifyAdminRequest(req);
+  if (!auth.authenticated) {
     return Response.json({ success: false, message: "Unauthorized" }, { status: 401 });
   }
 
@@ -244,6 +248,10 @@ export async function PATCH(req: Request) {
       await supabase.from("doctors").update(docUpdates).eq("id", id);
     }
 
+    await logAdminAudit(auth.admin?.profileId, "UPDATE_DOCTOR", "doctors", id, {
+      admin_user_id: auth.admin?.userId,
+    });
+
     return Response.json({
       success: true,
       message: "Doctor updated successfully.",
@@ -255,7 +263,8 @@ export async function PATCH(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  if (!checkAdminAuth(req)) {
+  const auth = await verifyAdminRequest(req);
+  if (!auth.authenticated) {
     return Response.json({ success: false, message: "Unauthorized" }, { status: 401 });
   }
 
@@ -270,6 +279,10 @@ export async function DELETE(req: Request) {
     // Delete doctor and user_roles
     await supabase.from("doctors").delete().eq("id", id);
     await supabase.from("user_roles").delete().eq("user_id", id).eq("role", "doctor");
+
+    await logAdminAudit(auth.admin?.profileId, "DELETE_DOCTOR", "doctors", id, {
+      admin_user_id: auth.admin?.userId,
+    });
 
     return Response.json({
       success: true,

@@ -2,6 +2,9 @@ import nodemailer from "nodemailer";
 
 export const transporter = nodemailer.createTransport({
   service: "gmail",
+  pool: true,
+  maxConnections: 3,
+  maxMessages: 50,
   auth: {
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS,
@@ -57,10 +60,17 @@ export async function sendOTP(email: string, otp: string) {
   </html>
   `;
 
-  await transporter.sendMail({
+  const mailOptions = {
     from: `"UniMedi Health" <${process.env.EMAIL_USER}>`,
     to: email,
     subject: `Your UniMedi Verification Code: ${otp}`,
     html: htmlContent,
-  });
+  };
+
+  try {
+    await transporter.sendMail(mailOptions);
+  } catch (err) {
+    // Retry once on transient SMTP pool/connection reset
+    await transporter.sendMail(mailOptions);
+  }
 }
