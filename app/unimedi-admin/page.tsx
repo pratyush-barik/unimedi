@@ -75,10 +75,8 @@ export default function AdminPage() {
   const [currentAdmin, setCurrentAdmin] = useState<AdminSessionInfo | null>(null);
 
   // Login state
-  const [loginMode, setLoginMode] = useState<"credentials" | "master">("credentials");
   const [userIdInput, setUserIdInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
-  const [masterKeyInput, setMasterKeyInput] = useState("");
   const [authError, setAuthError] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -194,22 +192,19 @@ export default function AdminPage() {
     setAuthLoading(true);
 
     try {
-      const payload =
-        loginMode === "credentials"
-          ? { userId: userIdInput.trim(), password: passwordInput }
-          : { secret: masterKeyInput.trim() };
-
       const res = await fetch("/api/admin/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          userId: userIdInput.trim(),
+          password: passwordInput,
+        }),
       });
 
       const data = await res.json();
       if (data.success && data.admin) {
         setCurrentAdmin(data.admin);
         setPasswordInput("");
-        setMasterKeyInput("");
       } else {
         setAuthError(data.message || "Invalid credentials.");
       }
@@ -409,37 +404,6 @@ export default function AdminPage() {
             </p>
           </div>
 
-          <div className="flex bg-slate-900/80 p-1 rounded-xl mb-5 border border-slate-700">
-            <button
-              type="button"
-              onClick={() => {
-                setLoginMode("credentials");
-                setAuthError("");
-              }}
-              className={`flex-1 py-2 text-xs font-bold rounded-lg transition ${
-                loginMode === "credentials"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              Admin ID Login
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setLoginMode("master");
-                setAuthError("");
-              }}
-              className={`flex-1 py-2 text-xs font-bold rounded-lg transition ${
-                loginMode === "master"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              Master Passkey
-            </button>
-          </div>
-
           {authError && (
             <p className="text-xs text-rose-400 bg-rose-500/10 p-3 rounded-xl border border-rose-500/20 mb-4 font-semibold text-center">
               {authError}
@@ -447,52 +411,36 @@ export default function AdminPage() {
           )}
 
           <form onSubmit={handleAdminLogin} className="space-y-4">
-            {loginMode === "credentials" ? (
-              <>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider mb-1.5">
-                    Admin User ID
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 1/23/SET/BCS/540"
-                    value={userIdInput}
-                    onChange={(e) => setUserIdInput(e.target.value)}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white font-mono focus:border-indigo-500 outline-none"
-                    autoFocus
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider mb-1.5">
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    placeholder="Enter password..."
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:border-indigo-500 outline-none"
-                    required
-                  />
-                </div>
-              </>
-            ) : (
-              <div>
-                <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider mb-1.5">
-                  Master ADMIN_SECRET
-                </label>
-                <input
-                  type="password"
-                  placeholder="Enter ADMIN_SECRET..."
-                  value={masterKeyInput}
-                  onChange={(e) => setMasterKeyInput(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white font-mono focus:border-indigo-500 outline-none"
-                  autoFocus
-                  required
-                />
-              </div>
-            )}
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider mb-1.5">
+                Admin User ID
+              </label>
+              <input
+                type="text"
+                placeholder="Enter Admin User ID"
+                value={userIdInput}
+                onChange={(e) => setUserIdInput(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white font-mono focus:border-indigo-500 outline-none"
+                autoFocus
+                required
+              />
+              <p className="text-[11px] text-slate-400 mt-1.5">
+                e.g. 1/23/SET/BCS/540
+              </p>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider mb-1.5">
+                Password
+              </label>
+              <input
+                type="password"
+                placeholder="Enter password..."
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:border-indigo-500 outline-none"
+                required
+              />
+            </div>
 
             <button
               type="submit"
