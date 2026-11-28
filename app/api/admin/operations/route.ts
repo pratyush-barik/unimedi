@@ -8,6 +8,20 @@ import {
 
 export const runtime = "nodejs";
 
+function maskEmail(email: string | null | undefined): string {
+  if (!email || !email.includes("@")) return "—";
+  const [local, domain] = email.split("@");
+  if (local.length <= 2) return `${local[0] || "*"}***@${domain}`;
+  return `${local.slice(0, 2)}${"*".repeat(Math.min(local.length - 2, 5))}@${domain}`;
+}
+
+function maskPhone(phone: string | null | undefined): string {
+  if (!phone) return "Not provided";
+  const clean = phone.trim();
+  if (clean.length <= 4) return "****";
+  return `${"*".repeat(clean.length - 4)}${clean.slice(-4)}`;
+}
+
 export async function GET(req: Request) {
   const auth = await verifyAdminRequest(req);
   if (!auth.authenticated) {
@@ -18,7 +32,7 @@ export async function GET(req: Request) {
     const startMs = Date.now();
 
     const [
-      patientsRes,
+      patientsRoleRes,
       doctorsRes,
       appointmentsRes,
       consultationsRes,
@@ -28,8 +42,13 @@ export async function GET(req: Request) {
       recentAptsRes,
       auditLogsRes,
       adminsRes,
+      allAptsStatusRes,
+      allConsentsStatusRes,
+      allQueriesStatusRes,
+      patientProfilesRes,
+      patientMetaRes,
     ] = await Promise.all([
-      supabaseAdmin.from("user_roles").select("*", { count: "exact", head: true }).eq("role", "patient"),
+      supabaseAdmin.from("user_roles").select("user_id", { count: "exact" }).eq("role", "patient"),
       supabaseAdmin.from("user_roles").select("*", { count: "exact", head: true }).eq("role", "doctor"),
       supabaseAdmin.from("appointments").select("*", { count: "exact", head: true }),
       supabaseAdmin.from("consultations").select("*", { count: "exact", head: true }),
@@ -38,18 +57,28 @@ export async function GET(req: Request) {
       supabaseAdmin.from("auth_otps").select("*", { count: "exact", head: true }),
       supabaseAdmin
         .from("appointments")
-        .select("id, patient_id, doctor_id, appointment_date, time_slot, type, status, reason_for_visit, created_at")
+        .select("id, patient_id, doctor_id, appointment_date, time_slot, type, status, created_at")
         .order("created_at", { ascending: false })
         .limit(25),
       supabaseAdmin
         .from("audit_logs")
         .select("id, actor_id, action, resource_type, resource_id, metadata, created_at")
         .order("created_at", { ascending: false })
-        .limit(30),
+        .limit(40),
       supabaseAdmin
         .from("admin_accounts")
         .select("user_id, profile_id, full_name, role_label, is_active, last_login_at, created_at")
         .order("user_id", { ascending: true }),
+      supabaseAdmin.from("appointments").select("status, type, patient_id"),
+      supabaseAdmin.from("consultation_consents").select("status"),
+      supabaseAdmin.from("user_queries").select("status"),
+      supabaseAdmin
+        .from("profiles")
+        .select("id, full_name, email, phone, is_active, created_at")
+        .order("created_at", { ascending: false })
+        .limit(100),
+      // Only select non-clinical completeness flags; NEVER expose aadhaar_hash, address, dob, allergies, or vitals
+      supabaseAdmin.from("patients").select("id, blood_group, gender, date_of_birth"),
     ]);
 
     const latencyMs = Date.now() - startMs;
@@ -75,9 +104,13 @@ export async function GET(req: Request) {
     }
 
     const recentAppointments = aptRows.map((a) => ({
-      ...a,
+      id: a.id,
+      appointment_date: a.appointment_date,
+      time_slot: a.time_slot,
+      type: a.type,
+      status: a.status,
       patient_name: profilesMap.get(a.patient_id)?.full_name || "Unknown Patient",
-      patient_email: profilesMap.get(a.patient_id)?.email || "",
+      patient_email_masked: maskEmail(profilesMap.get(a.patient_id)?.email),
       doctor_name: profilesMap.get(a.doctor_id)?.full_name || "Unknown Doctor",
     }));
 
@@ -87,10 +120,73 @@ export async function GET(req: Request) {
       actor_email: profilesMap.get(l.actor_id)?.email || "",
     }));
 
+    // Monitoring Breakdowns
+    const allApts = (allAptsStatusRes.data || []) as any[];
+    const appointmentBreakdown: Record<string, number> = {
+      pending: 0,
+      confirmed: 0,
+      in_consultation: 0,
+      completed: 0,
+      cancelled: 0,
+      no_show: 0,
+    };
+    const appointmentTypes: Record<string, number> = { online_booking: 0, walk_in_qr: 0 };
+    const aptCountByPatient = new Map<string, number>();
+
+    for (const row of allApts) {
+      if (row.status in appointmentBreakdown) appointmentBreakdown[row.status]++;
+      if (row.type in appointmentTypes) appointmentTypes[row.type]++;
+      if (row.patient_id) {
+        aptCountByPatient.set(row.patient_id, (aptCountByPatient.get(row.patient_id) || 0) + 1);
+      }
+    }
+
+    const consentBreakdown: Record<string, number> = {
+      granted: 0,
+      revoked: 0,
+      expired: 0,
+      requested: 0,
+    };
+    for (const c of (allConsentsStatusRes.data || []) as any[]) {
+      if (c.status in consentBreakdown) consentBreakdown[c.status]++;
+    }
+
+    const queryBreakdown: Record<string, number> = { pending: 0, in_review: 0, resolved: 0 };
+    for (const q of (allQueriesStatusRes.data || []) as any[]) {
+      if (q.status in queryBreakdown) queryBreakdown[q.status]++;
+    }
+
+    // Privacy-Preserving Patient Directory
+    const patientRoleIds = new Set((patientsRoleRes.data || []).map((r: any) => r.user_id));
+    const patientMetaMap = new Map<string, any>();
+    for (const pm of (patientMetaRes.data || []) as any[]) {
+      patientMetaMap.set(pm.id, pm);
+    }
+
+    const patientsDirectory = ((patientProfilesRes.data || []) as any[])
+      .filter((p) => patientRoleIds.has(p.id) || patientMetaMap.has(p.id))
+      .map((p) => {
+        const meta = patientMetaMap.get(p.id);
+        const profileComplete = Boolean(meta?.blood_group && meta?.gender && meta?.date_of_birth);
+        return {
+          id: p.id,
+          ref_code: `PAT-${String(p.id).slice(0, 8).toUpperCase()}`,
+          full_name: p.full_name,
+          masked_email: maskEmail(p.email),
+          masked_phone: maskPhone(p.phone),
+          is_active: p.is_active,
+          profile_complete: profileComplete,
+          appointment_count: aptCountByPatient.get(p.id) || 0,
+          created_at: p.created_at,
+        };
+      });
+
+    const mem = process.memoryUsage();
+
     return Response.json({
       success: true,
       stats: {
-        patients: patientsRes.count || 0,
+        patients: patientsRoleRes.count || 0,
         doctors: doctorsRes.count || 0,
         appointments: appointmentsRes.count || 0,
         consultations: consultationsRes.count || 0,
@@ -99,12 +195,27 @@ export async function GET(req: Request) {
         activeOtps: otpsRes.count || 0,
       },
       health: {
-        databaseConnected: !patientsRes.error,
+        databaseConnected: !patientsRoleRes.error,
         latencyMs,
         smtpConfigured: Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASS),
         cronConfigured: true,
+        sessionSecretConfigured: Boolean(process.env.SESSION_SECRET),
         checkedAt: new Date().toISOString(),
       },
+      monitoring: {
+        runtime: {
+          uptimeSeconds: Math.floor(process.uptime()),
+          memoryRssMb: Math.round(mem.rss / 1024 / 1024),
+          heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
+          nodeVersion: process.version,
+          env: process.env.NODE_ENV || "development",
+        },
+        appointmentBreakdown,
+        appointmentTypes,
+        consentBreakdown,
+        queryBreakdown,
+      },
+      patientsDirectory,
       recentAppointments,
       recentAuditLogs,
       adminAccounts: adminsRes.data || [],
@@ -222,6 +333,36 @@ export async function POST(req: Request) {
       return Response.json({
         success: true,
         message: `Appointment status updated to ${status}.`,
+      });
+    }
+
+    if (action === "toggle_patient_active") {
+      const { patientId, isActive } = body;
+      if (!patientId || typeof isActive !== "boolean") {
+        return Response.json(
+          { success: false, message: "patientId and isActive boolean are required." },
+          { status: 400 }
+        );
+      }
+
+      const { error } = await supabaseAdmin
+        .from("profiles")
+        .update({ is_active: isActive, updated_at: new Date().toISOString() })
+        .eq("id", patientId);
+
+      if (error) throw error;
+
+      await logAdminAudit(
+        auth.admin?.profileId,
+        isActive ? "ACTIVATE_PATIENT" : "SUSPEND_PATIENT",
+        "profiles",
+        patientId,
+        { admin_user_id: auth.admin?.userId, is_active: isActive }
+      );
+
+      return Response.json({
+        success: true,
+        message: `Patient account ${isActive ? "activated" : "suspended"}.`,
       });
     }
 

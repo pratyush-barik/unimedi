@@ -36,19 +36,45 @@ type HealthInfo = {
   latencyMs: number;
   smtpConfigured: boolean;
   cronConfigured: boolean;
+  sessionSecretConfigured?: boolean;
   checkedAt: string;
+};
+
+type MonitoringData = {
+  runtime: {
+    uptimeSeconds: number;
+    memoryRssMb: number;
+    heapUsedMb: number;
+    nodeVersion: string;
+    env: string;
+  };
+  appointmentBreakdown: Record<string, number>;
+  appointmentTypes: Record<string, number>;
+  consentBreakdown: Record<string, number>;
+  queryBreakdown: Record<string, number>;
+};
+
+type PatientDirectoryItem = {
+  id: string;
+  ref_code: string;
+  full_name: string;
+  masked_email: string;
+  masked_phone: string;
+  is_active: boolean;
+  profile_complete: boolean;
+  appointment_count: number;
+  created_at: string;
 };
 
 type AppointmentItem = {
   id: string;
   patient_name: string;
-  patient_email: string;
+  patient_email_masked: string;
   doctor_name: string;
   appointment_date: string;
   time_slot: string;
   type: string;
   status: string;
-  reason_for_visit?: string;
 };
 
 type AuditLogItem = {
@@ -82,7 +108,7 @@ export default function AdminPage() {
 
   // Navigation & data
   const [activeTab, setActiveTab] = useState<
-    "overview" | "doctors" | "appointments" | "queries" | "system"
+    "overview" | "doctors" | "patients" | "appointments" | "queries" | "system"
   >("overview");
   const [stats, setStats] = useState<Stats>({
     patients: 0,
@@ -94,6 +120,9 @@ export default function AdminPage() {
     activeOtps: 0,
   });
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [monitoring, setMonitoring] = useState<MonitoringData | null>(null);
+  const [patientsDirectory, setPatientsDirectory] = useState<PatientDirectoryItem[]>([]);
+  const [patientSearch, setPatientSearch] = useState("");
   const [doctors, setDoctors] = useState<DoctorItem[]>([]);
   const [queries, setQueries] = useState<UserQuery[]>([]);
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
@@ -151,6 +180,8 @@ export default function AdminPage() {
       if (opsData.success) {
         setStats(opsData.stats);
         setHealth(opsData.health);
+        setMonitoring(opsData.monitoring || null);
+        setPatientsDirectory(opsData.patientsDirectory || []);
         setAppointments(opsData.recentAppointments || []);
         setAuditLogs(opsData.recentAuditLogs || []);
         setAdminAccounts(opsData.adminAccounts || []);
@@ -510,8 +541,9 @@ export default function AdminPage() {
         {/* Navigation Tabs */}
         <div className="flex flex-wrap gap-1.5 border border-slate-200 mb-6 bg-white/80 backdrop-blur-sm p-1.5 rounded-2xl shadow-xs">
           {[
-            { id: "overview", label: "Monitoring & Overview" },
+            { id: "overview", label: "Web Monitoring" },
             { id: "doctors", label: `Doctors (${doctors.length})` },
+            { id: "patients", label: `Patients (${patientsDirectory.length})` },
             { id: "appointments", label: `Appointments (${appointments.length})` },
             { id: "queries", label: `Helpdesk (${queries.length})` },
             { id: "system", label: "System Control & Admins" },
@@ -579,7 +611,7 @@ export default function AdminPage() {
                   </span>
                 )}
               </div>
-              <div className="grid sm:grid-cols-3 gap-4 text-xs font-semibold">
+              <div className="grid sm:grid-cols-4 gap-4 text-xs font-semibold">
                 <div className="p-4 bg-emerald-50 text-emerald-800 rounded-2xl border border-emerald-200">
                   ✓ Database: {health?.databaseConnected ? "Connected" : "Checking..."} (
                   {health?.latencyMs ?? "-"} ms)
@@ -598,8 +630,121 @@ export default function AdminPage() {
                 <div className="p-4 bg-blue-50 text-blue-800 rounded-2xl border border-blue-200">
                   ✓ Daily Keep-Alive Cron: Active
                 </div>
+                <div className="p-4 bg-purple-50 text-purple-800 rounded-2xl border border-purple-200">
+                  ✓ Runtime: {monitoring?.runtime.env || "node"} ({monitoring?.runtime.memoryRssMb ?? "-"} MB RSS)
+                </div>
               </div>
             </div>
+
+            {/* Web Monitoring & Breakdown Dashboards */}
+            {monitoring && (
+              <div className="grid lg:grid-cols-3 gap-6">
+                {/* Appointments Status Breakdown */}
+                <div className="bg-white rounded-3xl border border-slate-200/80 p-6 space-y-4">
+                  <div className="flex justify-between items-center">
+                    <h3 className="text-sm font-bold text-slate-900">Appointments Pipeline</h3>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      Total: {stats.appointments}
+                    </span>
+                  </div>
+                  <div className="space-y-2.5 text-xs">
+                    {Object.entries(monitoring.appointmentBreakdown).map(([status, count]) => {
+                      const pct =
+                        stats.appointments > 0
+                          ? Math.round((count / stats.appointments) * 100)
+                          : 0;
+                      return (
+                        <div key={status}>
+                          <div className="flex justify-between mb-1">
+                            <span className="capitalize font-semibold text-slate-700">
+                              {status.replace("_", " ")}
+                            </span>
+                            <span className="font-mono text-slate-500">
+                              {count} ({pct}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-indigo-600 rounded-full"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="pt-2 border-t border-slate-100 flex justify-between text-[11px] text-slate-500">
+                    <span>Online: <b>{monitoring.appointmentTypes.online_booking || 0}</b></span>
+                    <span>Walk-in QR: <b>{monitoring.appointmentTypes.walk_in_qr || 0}</b></span>
+                  </div>
+                </div>
+
+                {/* Consent & Zero-Trust Security Telemetry */}
+                <div className="bg-white rounded-3xl border border-slate-200/80 p-6 space-y-4">
+                  <h3 className="text-sm font-bold text-slate-900">Consent &amp; Security Telemetry</h3>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-100">
+                      <span className="text-[10px] font-bold text-emerald-700 uppercase block">Granted</span>
+                      <span className="text-xl font-black text-emerald-900">
+                        {monitoring.consentBreakdown.granted || 0}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] font-bold text-slate-500 uppercase block">Expired</span>
+                      <span className="text-xl font-black text-slate-800">
+                        {monitoring.consentBreakdown.expired || 0}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-100">
+                      <span className="text-[10px] font-bold text-rose-700 uppercase block">Revoked</span>
+                      <span className="text-xl font-black text-rose-900">
+                        {monitoring.consentBreakdown.revoked || 0}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-100">
+                      <span className="text-[10px] font-bold text-amber-700 uppercase block">Requested</span>
+                      <span className="text-xl font-black text-amber-900">
+                        {monitoring.consentBreakdown.requested || 0}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    All patient clinical records require an active, non-expired consent token.
+                  </p>
+                </div>
+
+                {/* Server Runtime & Helpdesk SLA */}
+                <div className="bg-white rounded-3xl border border-slate-200/80 p-6 space-y-4">
+                  <h3 className="text-sm font-bold text-slate-900">Server Runtime &amp; Support SLA</h3>
+                  <div className="space-y-2 text-xs">
+                    <div className="flex justify-between p-2.5 bg-slate-50 rounded-xl">
+                      <span className="text-slate-500">Node.js Runtime</span>
+                      <span className="font-mono font-bold text-slate-800">
+                        {monitoring.runtime.nodeVersion}
+                      </span>
+                    </div>
+                    <div className="flex justify-between p-2.5 bg-slate-50 rounded-xl">
+                      <span className="text-slate-500">Worker Uptime</span>
+                      <span className="font-mono font-bold text-slate-800">
+                        {Math.floor(monitoring.runtime.uptimeSeconds / 60)}m{" "}
+                        {monitoring.runtime.uptimeSeconds % 60}s
+                      </span>
+                    </div>
+                    <div className="flex justify-between p-2.5 bg-slate-50 rounded-xl">
+                      <span className="text-slate-500">Heap / RSS Memory</span>
+                      <span className="font-mono font-bold text-slate-800">
+                        {monitoring.runtime.heapUsedMb} / {monitoring.runtime.memoryRssMb} MB
+                      </span>
+                    </div>
+                  </div>
+                  <div className="pt-2 border-t border-slate-100 flex justify-between text-[11px] text-slate-500">
+                    <span>Pending: <b>{monitoring.queryBreakdown.pending || 0}</b></span>
+                    <span>In Review: <b>{monitoring.queryBreakdown.in_review || 0}</b></span>
+                    <span>Resolved: <b>{monitoring.queryBreakdown.resolved || 0}</b></span>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Recent Audit Activity */}
             <div className="bg-white rounded-3xl border border-slate-200/80 p-6 sm:p-8">
@@ -787,7 +932,116 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* TAB 3: APPOINTMENTS MONITOR */}
+        {/* TAB 3: PRIVACY-PRESERVING PATIENT CHECK */}
+        {activeTab === "patients" && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900">Patient Account Verification</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Verify account status and registration completeness without accessing protected medical records
+                </p>
+              </div>
+              <input
+                type="text"
+                value={patientSearch}
+                onChange={(e) => setPatientSearch(e.target.value)}
+                placeholder="Search by name or PAT-code..."
+                className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-xs w-full sm:w-64 outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 font-medium">
+              🔒 <b>Privacy Shield Active:</b> Clinical vitals, diagnoses, prescriptions, blood group, DOB,
+              addresses, and Aadhaar hashes are strictly hidden from administrators and never sent to this dashboard.
+            </div>
+
+            <div className="bg-white rounded-3xl border border-slate-200/80 overflow-hidden shadow-xs">
+              <div className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-slate-200 text-xs">
+                  <thead className="bg-slate-50 text-slate-600 font-bold uppercase text-[10px]">
+                    <tr>
+                      <th className="px-6 py-3 text-left">Ref ID</th>
+                      <th className="px-6 py-3 text-left">Patient Name</th>
+                      <th className="px-6 py-3 text-left">Masked Contact</th>
+                      <th className="px-6 py-3 text-left">Profile Setup</th>
+                      <th className="px-6 py-3 text-left">Bookings</th>
+                      <th className="px-6 py-3 text-left">Account</th>
+                      <th className="px-6 py-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {patientsDirectory
+                      .filter((p) => {
+                        const q = patientSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          p.full_name.toLowerCase().includes(q) ||
+                          p.ref_code.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((p) => (
+                        <tr key={p.id} className="hover:bg-slate-50/60">
+                          <td className="px-6 py-3.5 font-mono text-[11px] font-bold text-slate-600">
+                            {p.ref_code}
+                          </td>
+                          <td className="px-6 py-3.5 font-bold text-slate-900">{p.full_name}</td>
+                          <td className="px-6 py-3.5 font-mono text-[11px] text-slate-500">
+                            <div>{p.masked_email}</div>
+                            <div>{p.masked_phone}</div>
+                          </td>
+                          <td className="px-6 py-3.5">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                p.profile_complete
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : "bg-amber-50 text-amber-700"
+                              }`}
+                            >
+                              {p.profile_complete ? "Complete" : "Incomplete"}
+                            </span>
+                          </td>
+                          <td className="px-6 py-3.5 font-mono text-slate-700">
+                            {p.appointment_count}
+                          </td>
+                          <td className="px-6 py-3.5">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                p.is_active
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : "bg-rose-50 text-rose-700"
+                              }`}
+                            >
+                              {p.is_active ? "Active" : "Suspended"}
+                            </span>
+                          </td>
+                          <td className="px-6 py-3.5 text-right">
+                            <button
+                              onClick={() =>
+                                runSystemAction("toggle_patient_active", {
+                                  patientId: p.id,
+                                  isActive: !p.is_active,
+                                })
+                              }
+                              className={`font-bold ${
+                                p.is_active
+                                  ? "text-rose-600 hover:text-rose-900"
+                                  : "text-emerald-600 hover:text-emerald-900"
+                              }`}
+                            >
+                              {p.is_active ? "Suspend" : "Activate"}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: APPOINTMENTS MONITOR */}
         {activeTab === "appointments" && (
           <div className="space-y-6">
             <h2 className="text-xl font-bold text-slate-900">Recent Appointments Monitor</h2>
@@ -815,7 +1069,7 @@ export default function AdminPage() {
                         <tr key={apt.id} className="hover:bg-slate-50/60">
                           <td className="px-6 py-3.5">
                             <p className="font-bold text-slate-900">{apt.patient_name}</p>
-                            <p className="text-[11px] font-mono text-slate-400">{apt.patient_email}</p>
+                            <p className="text-[11px] font-mono text-slate-400">{apt.patient_email_masked}</p>
                           </td>
                           <td className="px-6 py-3.5 font-semibold text-slate-700">{apt.doctor_name}</td>
                           <td className="px-6 py-3.5 font-mono text-slate-600">
